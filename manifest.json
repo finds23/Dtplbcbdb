@@ -1,0 +1,15 @@
+{
+  "name": "detodopeliculas",
+  "version": "1.6",
+  "scrapers": [
+    {
+      "id": "Detodopeliculas",
+      "name": "detodopeliculas",
+      "description": "S)",
+      "version": "1.0",
+      "filename": "providers/detodopeliculas.js",
+      "supportedTypes": ["movie", "tv"],
+      "enabled": true
+    }
+  ]
+}
