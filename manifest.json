@@ -1,15 +1,19 @@
 {
   "name": "detodopeliculas",
-  "version": "1.6",
+  "version": "1.0.0",
   "scrapers": [
     {
-      "id": "Detodopeliculas",
-      "name": "detodopeliculas",
-      "description": "S)",
-      "version": "1.0",
-      "filename": "providers/detodopeliculas.js",
+      "id": "DeTodoPeliculas",
+      "name": "DeTodoPeliculas",
+      "description": "detodopeliculas.net (peliculas y series)",
+      "version": "1.0.0",
+      "author": "-",
       "supportedTypes": ["movie", "tv"],
-      "enabled": true
+      "filename": "providers/detodopeliculas.js",
+      "enabled": true,
+      "formats": ["hls", "mp4"],
+      "logo": "",
+      "contentLanguage": ["es"]
     }
   ]
 }
