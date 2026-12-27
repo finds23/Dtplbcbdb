@@ -1,395 +1,596 @@
-var F = Object.create;
-var x = Object.defineProperty, z = Object.defineProperties, K = Object.getOwnPropertyDescriptor, X = Object.getOwnPropertyDescriptors, J = Object.getOwnPropertyNames, P = Object.getOwnPropertySymbols, Q = Object.getPrototypeOf, _ = Object.prototype.hasOwnProperty, Y = Object.prototype.propertyIsEnumerable;
-var b = (e, t, o) => t in e ? x(e, t, { enumerable: true, configurable: true, writable: true, value: o }) : e[t] = o, y = (e, t) => {
-  for (var o in t || (t = {}))
-    _.call(t, o) && b(e, o, t[o]);
-  if (P)
-    for (var o of P(t))
-      Y.call(t, o) && b(e, o, t[o]);
-  return e;
-}, O = (e, t) => z(e, X(t));
-var Z = (e, t) => {
-  for (var o in t)
-    x(e, o, { get: t[o], enumerable: true });
-}, C = (e, t, o, r) => {
-  if (t && typeof t == "object" || typeof t == "function")
-    for (let s of J(t))
-      !_.call(e, s) && s !== o && x(e, s, { get: () => t[s], enumerable: !(r = K(t, s)) || r.enumerable });
-  return e;
+/**
+ * DeTodoPeliculas (detodopeliculas.net) - plugin para Nuvio
+ * Tema WordPress "dooplay". Flujo:
+ *  1. TMDB -> titulo(s) + anio
+ *  2. Buscar la pagina en el sitio: /pelicula/<slug>-<anio>/ o /serie/<slug>/
+ *     (si el slug directo falla, se usa el buscador del sitio /?s=<titulo>)
+ *  3. PELICULAS: la propia pagina trae window.FV2_PL = {post, servers:[{nume, lang}, ...]}
+ *     SERIES: cada capitulo es una tarjeta <... class="fv2-epcard" data-season="S"
+ *             data-epnum="E" data-ep="<id episodio>" data-servers='[{nume, lang}, ...]'>
+ *  4. Por cada servidor: POST /wp-admin/admin-ajax.php
+ *       action=doo_player_ajax&post=<id>&nume=<n>&type=movie|tv
+ *     -> {embed_url, type}
+ *  5. Si type==="dtshcode": embed_url ya es HTML con el reproductor propio del sitio
+ *     (trae el .m3u8 directo, con token). Si no, embed_url es el src de un iframe
+ *     externo (Vidara, Voe, Streamwish, Streamtape...) que hay que resolver aparte.
+ *
+ * NOTA IMPORTANTE: este plugin se armo a partir de capturas de pagina (bookmarklet),
+ * no se probo todavia contra el sitio real. En especial, el parseo de las tarjetas de
+ * episodio de series (fv2-epcard) es el punto mas incierto porque no se vio el HTML
+ * real de esa seccion, solo se dedujo de los scripts. Revisar el DIAGNOSTICO si no
+ * sale nada: dice exactamente en que paso fallo.
+ *
+ * MODO DIAGNOSTICO: con DEBUG = true se agrega una tarjeta "DIAGNOSTICO" con cada paso.
+ * Poner DEBUG = false cuando ya este confirmado que funciona.
+ */
+
+var VERSION = "1.0.0";
+var DEBUG = true;
+
+var SITE_BASE = "https://detodopeliculas.net";
+var TMDB_API_KEY = "56db0ec297530920213e1503706b81ff";
+var TMDB_BASE = "https://api.themoviedb.org/3";
+var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+var MOBILE_UA = "Mozilla/5.0 (Linux; Android 13; moto g82 5G) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36";
+
+// El reproductor "propio" (dtshcode, con el .m3u8 directo) no tiene switch: siempre se intenta.
+// Estos son los hosts externos que puede haber en embed_url cuando no es dtshcode.
+var ENABLED_SOURCES = {
+  Vidara: true,      // confirmado: funciona
+  Voe: true,         // sin probar en este sitio (puerto del extractor de otro plugin)
+  Streamwish: true,  // sin probar en este sitio
+  Streamtape: true   // sin probar en este sitio
 };
-var ee = (e, t, o) => (o = e != null ? F(Q(e)) : {}, C(t || !e || !e.__esModule ? x(o, "default", { value: e, enumerable: true }) : o, e)), te = (e) => C(x({}, "__esModule", { value: true }), e);
-var d = (e, t, o) => new Promise((r, s) => {
-  var a = (i) => {
-    try {
-      c(o.next(i));
-    } catch (n) {
-      s(n);
-    }
-  }, l = (i) => {
-    try {
-      c(o.throw(i));
-    } catch (n) {
-      s(n);
-    }
-  }, c = (i) => i.done ? r(i.value) : Promise.resolve(i.value).then(a, l);
-  c((o = o.apply(e, t)).next());
-});
-var xe = {};
-Z(xe, { getStreams: () => Re });
-module.exports = te(xe);
-var oe = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", $ = { vimeos: { h: "720p", n: "480p" }, goodstream: { x: "1080p", h: "720p", n: "480p", l: "360p" }, vidhide: { n: "720p", l: "480p" }, streamwish: { x: "1080p", h: "1080p", n: "720p", l: "480p" }, voe: { n: "720p", l: "360p" } }, ne = ["x", "o", "h", "n", "l"];
-function se(e) {
-  return e.includes("vimeos") ? $.vimeos : e.includes("goodstream") ? $.goodstream : e.includes("cloudwindow-route") ? $.voe : e.includes("minochinos") || e.includes("vidhide") || e.includes("dintezuvio") || e.includes("dramiyos") ? $.vidhide : e.includes("premilkyway") || e.includes("hlswish") || e.includes("vibuxer") || e.includes("streamwish") ? $.streamwish : null;
+
+var LANG_LABELS = {
+  LAT: "\uD83C\uDDF2\uD83C\uDDFD LATINO",
+  CAST: "\uD83C\uDDEA\uD83C\uDDF8 CASTELLANO",
+  SUB: "\uD83C\uDF10 SUBTITULADO"
+};
+var LANG_ORDER = { LAT: 0, CAST: 1, SUB: 2 };
+
+function normLang(raw) {
+  var s = String(raw || "").toLowerCase();
+  if (s.indexOf("lat") === 0) return "LAT";
+  if (s.indexOf("cas") === 0 || s.indexOf("esp") === 0) return "CAST";
+  if (s.indexOf("sub") === 0) return "SUB";
+  return "SUB";
 }
-function A(e) {
-  if (!e)
-    return "Unknown";
-  let t = se(e);
-  if (t) {
-    let r = e.match(/_,([a-z,]+),\.urlset/);
-    if (r) {
-      let s = r[1].split(",").filter(Boolean);
-      for (let a of ne)
-        if (s.includes(a) && t[a])
-          return t[a];
+
+// ---------- diagnostico ----------
+var TRACE = [];
+var FAIL = null;
+function addTrace(prefix, stage, msg) {
+  TRACE.push((prefix + "[" + stage + "] " + msg).replace(/\s+/g, " ").slice(0, 170));
+}
+function trace(stage, msg) { addTrace("", stage, msg); }
+function ok(stage, msg) { addTrace("\u2714 ", stage, msg); }
+function fail(stage, msg) { if (!FAIL) FAIL = stage; addTrace("\u2716 ", stage, msg); }
+function shortErr(e) { return String((e && e.message) || e).replace(/ en https?:\/\/\S+/, ""); }
+function diagnostic(count) {
+  if (!DEBUG) return [];
+  var lines = ["v" + VERSION].concat(TRACE);
+  lines.push(count > 0 ? "\u2192 " + count + " stream(s)" : "\u2192 SIN STREAMS. Fallo en: " + (FAIL || "desconocido"));
+  return [{
+    name: "DeTodoPeliculas",
+    title: "",
+    url: SITE_BASE + "/",
+    quality: "\uD83D\uDEE0 DIAGNOSTICO (no reproducir)\n" + lines.join("\n"),
+    headers: {}
+  }];
+}
+
+// ---------- utilidades ----------
+function slugify(text) {
+  return String(text || "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/&/g, " y ")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+function decodeEntities(s) {
+  return String(s || "")
+    .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+function getOrigin(url) {
+  var m = String(url || "").match(/^(https?:\/\/[^\/?#]+)/i);
+  return m ? m[1] : "";
+}
+function getHost(url) { return getOrigin(url).replace(/^https?:\/\//i, "").toLowerCase(); }
+function absUrl(u, base) {
+  u = String(u || "").trim();
+  if (/^\/\//.test(u)) return "https:" + u;
+  if (/^\//.test(u)) return getOrigin(base) + u;
+  return u;
+}
+
+// Extrae un objeto JSON balanceado a partir de "window.ALGO=" (ignora llaves dentro de strings)
+// NOTA: solo sirve si el objeto es JSON estricto. window.FV2_PL NO lo es (claves sin comillas,
+// como "post:892773"): para eso se usa extractBalancedArray sobre el campo "servers" en particular,
+// que si viene como JSON valido (lo arma PHP con json_encode).
+function extractBalancedJSON(text, marker) {
+  var idx = String(text || "").indexOf(marker);
+  if (idx === -1) return null;
+  var start = text.indexOf("{", idx);
+  if (start === -1) return null;
+  var depth = 0, inStr = false, strCh = "", esc = false;
+  for (var i = start; i < text.length; i++) {
+    var c = text[i];
+    if (inStr) {
+      if (esc) { esc = false; }
+      else if (c === "\\") { esc = true; }
+      else if (c === strCh) { inStr = false; }
+      continue;
+    }
+    if (c === '"' || c === "'") { inStr = true; strCh = c; continue; }
+    if (c === "{") depth++;
+    else if (c === "}") {
+      depth--;
+      if (depth === 0) {
+        try { return JSON.parse(text.slice(start, i + 1)); } catch (e) { return null; }
+      }
     }
   }
-  let o = e.match(/[_\-\/](\d{3,4})p/);
-  return o ? o[1] + "p" : "Unknown";
+  return null;
 }
-function re(e, t) {
-  return e >= 3840 || t >= 2160 ? "4K" : e >= 1920 || t >= 1080 ? "1080p" : e >= 1280 || t >= 720 ? "720p" : e >= 854 || t >= 480 ? "480p" : "360p";
-}
-function D(o) {
-  return d(this, arguments, function* (e, t = {}) {
-    try {
-      let s = yield (yield fetch(e, { headers: y({ "User-Agent": oe }, t), redirect: "follow" })).text();
-      if (!s.includes("#EXT-X-STREAM-INF")) {
-        let c = e.match(/[_-](\d{3,4})p/);
-        return c ? `${c[1]}p` : "Unknown";
-      }
-      let a = 0, l = 0;
-      for (let c of s.split(`
-`)) {
-        let i = c.match(/RESOLUTION=(\d+)x(\d+)/);
-        if (i) {
-          let n = parseInt(i[2]);
-          n > l && (l = n, a = parseInt(i[1]));
-        }
-      }
-      return l > 0 ? re(a, l) : "Unknown";
-    } catch (r) {
-      return "Unknown";
+
+// Igual que extractBalancedJSON pero para un arreglo "campo:[...]" buscado desde fromIndex.
+function extractBalancedArray(text, fieldName, fromIndex) {
+  text = String(text || "");
+  var idx = text.indexOf(fieldName, fromIndex || 0);
+  if (idx === -1) return null;
+  var start = text.indexOf("[", idx);
+  if (start === -1) return null;
+  var depth = 0, inStr = false, strCh = "", esc = false;
+  for (var i = start; i < text.length; i++) {
+    var c = text[i];
+    if (inStr) {
+      if (esc) { esc = false; }
+      else if (c === "\\") { esc = true; }
+      else if (c === strCh) { inStr = false; }
+      continue;
     }
+    if (c === '"' || c === "'") { inStr = true; strCh = c; continue; }
+    if (c === "[") depth++;
+    else if (c === "]") {
+      depth--;
+      if (depth === 0) {
+        try { return JSON.parse(text.slice(start, i + 1)); } catch (e) { return null; }
+      }
+    }
+  }
+  return null;
+}
+
+// ---------- red ----------
+async function fetchRaw(url, headers) {
+  var response = await fetch(url, { headers: headers || {}, redirect: "follow" });
+  if (!response.ok) throw new Error("HTTP " + response.status + " en " + url);
+  return await response.text();
+}
+var PAGE_HEADERS = {
+  "User-Agent": MOBILE_UA,
+  "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "es-MX,es;q=0.9,en;q=0.8"
+};
+
+// ---------- TMDB ----------
+async function getTMDBTitles(tmdbId, type) {
+  var kind = type === "movie" ? "movie" : "tv";
+  var langs = ["es-MX", "en-US"];
+  var titles = [], year = null;
+  for (var i = 0; i < langs.length; i++) {
+    try {
+      var txt = await fetchRaw(TMDB_BASE + "/" + kind + "/" + tmdbId + "?api_key=" + TMDB_API_KEY + "&language=" + langs[i], { "User-Agent": UA, "Accept": "application/json" });
+      var j = JSON.parse(txt);
+      if (!j || j.success === false) continue;
+      var t1 = kind === "movie" ? j.title : j.name;
+      var t2 = kind === "movie" ? j.original_title : j.original_name;
+      if (t1 && titles.indexOf(t1) === -1) titles.push(t1);
+      if (t2 && titles.indexOf(t2) === -1) titles.push(t2);
+      if (!year) {
+        var d = kind === "movie" ? j.release_date : j.first_air_date;
+        if (d) year = parseInt(String(d).slice(0, 4), 10);
+      }
+    } catch (e) { trace("TMDB", langs[i] + ": " + shortErr(e)); }
+  }
+  return { titles: titles, year: year };
+}
+
+// ---------- buscador del sitio (?s=) ----------
+function extractSearchLinks(html, kind) {
+  var re = new RegExp("href=[\"']?(?:https?:\\/\\/detodopeliculas\\.net)?\\/" + kind + "\\/([a-z0-9-]+)(?=[\"'\\/?#\\s>])", "gi");
+  var out = [], m;
+  while ((m = re.exec(String(html || ""))) !== null) if (out.indexOf(m[1]) === -1) out.push(m[1]);
+  return out;
+}
+async function searchSite(title, kind) {
+  var html = await fetchRaw(SITE_BASE + "/?s=" + encodeURIComponent(title), PAGE_HEADERS);
+  return extractSearchLinks(html, kind);
+}
+
+// ---------- pagina de pelicula ----------
+async function findMoviePage(info) {
+  var slugs = [];
+  info.titles.forEach(function (t) {
+    var s = slugify(t);
+    if (!s) return;
+    if (info.year) slugs.push(s + "-" + info.year);
+    slugs.push(s);
+  });
+  for (var i = 0; i < slugs.length && i < 6; i++) {
+    try {
+      var html = await fetchRaw(SITE_BASE + "/pelicula/" + slugs[i] + "/", PAGE_HEADERS);
+      if (/pvcArgsFrontend|FV2_PL/.test(html)) { ok("PELICULA", "slug directo " + slugs[i]); return { html: html, url: SITE_BASE + "/pelicula/" + slugs[i] + "/" }; }
+      trace("PELICULA", "slug " + slugs[i] + ": pagina sin FV2_PL");
+    } catch (e) { trace("PELICULA", "slug " + slugs[i] + ": " + shortErr(e)); }
+  }
+  trace("PELICULA", "sin match directo, probando buscador");
+  for (var k = 0; k < Math.min(info.titles.length, 3); k++) {
+    try {
+      var found = await searchSite(info.titles[k], "pelicula");
+      var sameYear = info.year ? found.filter(function (s) { return s.indexOf("-" + info.year) !== -1; }) : [];
+      var order = sameYear.concat(found.filter(function (s) { return sameYear.indexOf(s) === -1; })).slice(0, 4);
+      trace("PELICULA", "buscador '" + info.titles[k] + "': " + (order.join(", ") || "sin enlaces /pelicula/"));
+      for (var j = 0; j < order.length; j++) {
+        try {
+          var html2 = await fetchRaw(SITE_BASE + "/pelicula/" + order[j] + "/", PAGE_HEADERS);
+          if (/pvcArgsFrontend|FV2_PL/.test(html2)) { ok("PELICULA", "slug " + order[j] + " (buscador)"); return { html: html2, url: SITE_BASE + "/pelicula/" + order[j] + "/" }; }
+        } catch (e2) { /* probar el siguiente */ }
+      }
+    } catch (e3) { trace("PELICULA", "buscador: " + shortErr(e3)); }
+  }
+  return null;
+}
+
+// ---------- pagina de serie ----------
+async function findSeriesPage(info) {
+  var slugs = info.titles.map(slugify).filter(Boolean);
+  for (var i = 0; i < slugs.length && i < 6; i++) {
+    try {
+      var html = await fetchRaw(SITE_BASE + "/serie/" + slugs[i] + "/", PAGE_HEADERS);
+      if (/fv2-epcard|pvcArgsFrontend/.test(html)) { ok("SERIE", "slug directo " + slugs[i]); return { html: html, url: SITE_BASE + "/serie/" + slugs[i] + "/" }; }
+      trace("SERIE", "slug " + slugs[i] + ": pagina sin fv2-epcard");
+    } catch (e) { trace("SERIE", "slug " + slugs[i] + ": " + shortErr(e)); }
+  }
+  trace("SERIE", "sin match directo, probando buscador");
+  for (var k = 0; k < Math.min(info.titles.length, 3); k++) {
+    try {
+      var found = await searchSite(info.titles[k], "serie");
+      trace("SERIE", "buscador '" + info.titles[k] + "': " + (found.join(", ") || "sin enlaces /serie/"));
+      for (var j = 0; j < Math.min(found.length, 4); j++) {
+        try {
+          var html2 = await fetchRaw(SITE_BASE + "/serie/" + found[j] + "/", PAGE_HEADERS);
+          if (/fv2-epcard|pvcArgsFrontend/.test(html2)) { ok("SERIE", "slug " + found[j] + " (buscador)"); return { html: html2, url: SITE_BASE + "/serie/" + found[j] + "/" }; }
+        } catch (e2) { /* probar el siguiente */ }
+      }
+    } catch (e3) { trace("SERIE", "buscador: " + shortErr(e3)); }
+  }
+  return null;
+}
+
+// ---------- tarjeta del episodio dentro de la pagina de serie ----------
+function parseAttrs(tagHtml) {
+  var attrs = {};
+  var re = /([a-zA-Z0-9_-]+)\s*=\s*"([^"]*)"|([a-zA-Z0-9_-]+)\s*=\s*'([^']*)'/g;
+  var m;
+  while ((m = re.exec(tagHtml)) !== null) {
+    var name = (m[1] || m[3] || "").toLowerCase();
+    var val = m[2] !== undefined ? m[2] : m[4];
+    attrs[name] = decodeEntities(val);
+  }
+  return attrs;
+}
+function findEpisodeCard(html, season, episode) {
+  var re = /<[a-z0-9]+\b[^>]*class=["'][^"']*fv2-epcard[^"']*["'][^>]*>/gi;
+  var m;
+  while ((m = re.exec(String(html || ""))) !== null) {
+    var attrs = parseAttrs(m[0]);
+    var s = parseInt(attrs["data-season"], 10);
+    var e = parseInt(attrs["data-epnum"], 10);
+    if (s === season && e === episode) return attrs;
+  }
+  return null;
+}
+
+// ---------- doo_player_ajax ----------
+async function fetchEmbed(postId, nume, type, pageUrl) {
+  var body = "action=doo_player_ajax&post=" + encodeURIComponent(postId) + "&nume=" + encodeURIComponent(nume) + "&type=" + type;
+  var resp = await fetch(SITE_BASE + "/wp-admin/admin-ajax.php", {
+    method: "POST",
+    headers: {
+      "User-Agent": UA,
+      "Content-Type": "application/x-www-form-urlencoded",
+      "X-Requested-With": "XMLHttpRequest",
+      "Referer": pageUrl,
+      "Origin": SITE_BASE
+    },
+    body: body
+  });
+  var txt = await resp.text();
+  if (!resp.ok) throw new Error("HTTP " + resp.status + " en doo_player_ajax");
+  var j = JSON.parse(txt);
+  if (!j || !j.embed_url) throw new Error("sin embed_url: " + txt.slice(0, 80));
+  return j;
+}
+
+// ---------- reproductor "propio" del sitio (type: dtshcode): el html ya trae el .m3u8 ----------
+function extractPropio(html) {
+  var out = [], seen = {};
+  var re = /https?:\/\/[^"'\s\\<>]+\.m3u8[^"'\s\\<>]*/g;
+  var m;
+  while ((m = re.exec(String(html || ""))) !== null) {
+    var u = m[0].replace(/\\\//g, "/");
+    if (seen[u]) continue;
+    seen[u] = true;
+    out.push({ url: u, headers: { "User-Agent": UA, "Referer": SITE_BASE + "/" }, type: "hls" });
+  }
+  return out;
+}
+
+// ---------- deteccion de host externo ----------
+function detectSource(url) {
+  var host = getHost(url);
+  if (host.indexOf("vidara") !== -1) return "Vidara";
+  if (/(^|\.)voe\./.test(host) || host.indexOf("voe") === 0) return "Voe";
+  if (/wish|vidhide|filelions|hglink|dhcplay|streamhg|swish|lulu|vibuxer|hgcloud/.test(host)) return "Streamwish";
+  if (/streamtape|tapecontent|strtape|stape|tape\./.test(host)) return "Streamtape";
+  return null;
+}
+
+// Vidara: POST /api/stream {filecode, device} -> {streaming_url}  [confirmado que funciona]
+function extractVidara(embedUrl) {
+  var origin = getOrigin(embedUrl);
+  var filecode = embedUrl.split(/[?#]/)[0].split("/").filter(Boolean).pop();
+  if (!origin || !filecode) return Promise.reject(new Error("Vidara: URL de embed invalida"));
+  return fetch(origin + "/api/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": UA, "Referer": embedUrl, "Origin": origin },
+    body: JSON.stringify({ filecode: filecode, device: "web" })
+  }).then(function (resp) {
+    if (!resp.ok) throw new Error("Vidara API HTTP " + resp.status);
+    return resp.json();
+  }).then(function (data) {
+    if (!data.streaming_url) throw new Error("Vidara: sin streaming_url");
+    return [{ url: data.streaming_url, headers: { "Referer": origin + "/", "User-Agent": UA }, type: "hls" }];
   });
 }
-var ie = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
-function M(e) {
+
+// --- Voe / Streamwish / Streamtape: portados de otro plugin (flixcorn), sin probar aqui ---
+function b64decode(input) {
+  var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  var str = String(input).replace(/[^A-Za-z0-9+\/]/g, "");
+  var out = "", buffer = 0, bits = 0;
+  for (var i = 0; i < str.length; i++) {
+    buffer = (buffer << 6) | chars.indexOf(str.charAt(i));
+    bits += 6;
+    if (bits >= 8) { bits -= 8; out += String.fromCharCode((buffer >> bits) & 255); buffer &= (1 << bits) - 1; }
+  }
+  return out;
+}
+function rot13(s) {
+  return s.replace(/[a-zA-Z]/g, function (c) {
+    var base = c <= "Z" ? 65 : 97;
+    return String.fromCharCode(((c.charCodeAt(0) - base + 13) % 26) + base);
+  });
+}
+function voeDecode(enc) {
+  var s = rot13(String(enc));
+  ["@$", "^^", "~@", "%?", "*~", "!!", "#&"].forEach(function (p) { s = s.split(p).join("_"); });
+  s = s.split("_").join("");
+  s = b64decode(s);
+  var shifted = "";
+  for (var i = 0; i < s.length; i++) shifted += String.fromCharCode(s.charCodeAt(i) - 3);
+  s = shifted.split("").reverse().join("");
+  s = b64decode(s);
+  return JSON.parse(s);
+}
+function voeParse(html) {
+  var m = html.match(/<script[^>]+type=["']application\/json["'][^>]*>\s*(\[[\s\S]*?\])\s*<\/script>/i);
+  if (m) {
+    try {
+      var arr = JSON.parse(m[1]);
+      var data = voeDecode(typeof arr[0] === "string" ? arr[0] : m[1]);
+      var u = data.source || data.direct_access_url || data.file;
+      if (u) return { url: u, type: /\.m3u8/i.test(u) ? "hls" : "mp4" };
+    } catch (e) { /* no se pudo decodificar */ }
+  }
+  var s = html.match(/<source[^>]+src=["']([^"']+)["']/i);
+  if (s && /^https?:/i.test(s[1])) return { url: s[1], type: /\.m3u8/i.test(s[1]) ? "hls" : "mp4" };
+  return null;
+}
+function extractVoe(embedUrl) {
+  return fetchRaw(embedUrl, { "User-Agent": UA, "Referer": embedUrl }).then(function (html) {
+    var found = voeParse(html);
+    if (!found) throw new Error("Voe: no se encontro el video");
+    var origin = getOrigin(embedUrl);
+    return [{ url: found.url, headers: { "Referer": origin + "/", "User-Agent": UA }, type: found.type }];
+  });
+}
+var PACKED_RE = /eval\(function\(p,a,c,k,e,d\)\{[\s\S]*?\}\('([\s\S]*?)',\s*(\d+),\s*(\d+),\s*'([\s\S]*?)'\.split\('\|'\)/;
+function unpackPacked(html) {
+  var m = html.match(PACKED_RE);
+  if (!m) return null;
+  var p = m[1].replace(/\\'/g, "'").replace(/\\\\/g, "\\");
+  var a = parseInt(m[2], 10), c = parseInt(m[3], 10), k = m[4].split("|");
+  function e(n) { return (n < a ? "" : e(parseInt(n / a, 10))) + ((n = n % a) > 35 ? String.fromCharCode(n + 29) : n.toString(36)); }
+  var d = {};
+  while (c--) d[e(c)] = k[c] || e(c);
+  return p.replace(/\b\w+\b/g, function (w) { return d[w] || w; });
+}
+function extractWish(embedUrl) {
+  return fetchRaw(embedUrl, { "User-Agent": MOBILE_UA, "Referer": SITE_BASE + "/", "Accept-Language": "es-419,es;q=0.9" }).then(function (html) {
+    var origin = getOrigin(embedUrl);
+    var js = html;
+    var unpacked = unpackPacked(html);
+    if (unpacked) js = unpacked + "\n" + html;
+    js = js.replace(/\\\//g, "/");
+    var out = [], seen = {};
+    function add(u) {
+      u = absUrl(u, origin);
+      if (!/^https?:/i.test(u) || seen[u]) return;
+      seen[u] = true;
+      out.push({ url: u, headers: { "Referer": origin + "/", "Origin": origin, "User-Agent": MOBILE_UA }, type: "hls" });
+    }
+    var re = /["']?(hls\d?)["']?\s*:\s*["']([^"']+)["']/g, m;
+    while ((m = re.exec(js)) !== null) add(m[2]);
+    if (!out.length) {
+      var f = /file\s*:\s*["']([^"']+\.m3u8[^"']*)["']/g;
+      while ((m = f.exec(js)) !== null) add(m[1]);
+    }
+    if (!out.length) throw new Error("Streamwish: no se encontro ningun hls");
+    return out;
+  });
+}
+function extractStreamtape(embedUrl) {
+  return fetchRaw(embedUrl, { "User-Agent": UA, "Referer": embedUrl }).then(function (html) {
+    var m = html.match(/id=["']robotlink["'][^>]*>([^<]*)</) || html.match(/id=["']botlink["'][^>]*>([^<]*)</);
+    if (!m) throw new Error("Streamtape: no se encontro el link");
+    var link = m[1].trim();
+    if (!/^https?:/.test(link)) link = "https:" + link;
+    return [{ url: link, headers: { "User-Agent": UA, "Referer": embedUrl }, type: "mp4" }];
+  });
+}
+var EXTRACTORS = { Vidara: extractVidara, Voe: extractVoe, Streamwish: extractWish, Streamtape: extractStreamtape };
+
+// ---------- resolver un servidor ya con embed_url ----------
+async function resolveEmbed(embedResult, tag) {
+  if (embedResult.type === "dtshcode") {
+    var list = extractPropio(embedResult.embed_url);
+    if (!list.length) { fail("SERVIDOR", tag + " (propio): sin m3u8 en el html"); return null; }
+    ok("SERVIDOR", tag + " (propio): " + list.length + " enlace(s)");
+    list.forEach(function (v) { v._label = "Servidor propio"; });
+    return list;
+  }
+  var source = detectSource(embedResult.embed_url);
+  if (!source || !ENABLED_SOURCES[source]) {
+    trace("SERVIDOR", tag + ": host " + getHost(embedResult.embed_url) + (source ? " (" + source + " deshabilitado)" : " (desconocido)"));
+    return null;
+  }
   try {
-    return typeof atob != "undefined" ? atob(e) : Buffer.from(e, "base64").toString("utf8");
-  } catch (t) {
+    var res = await EXTRACTORS[source](embedResult.embed_url);
+    var list2 = Array.isArray(res) ? res : [res];
+    ok("SERVIDOR", tag + " (" + source + "): " + list2.length + " enlace(s)");
+    list2.forEach(function (v) { v._label = source; });
+    return list2;
+  } catch (e) {
+    fail("SERVIDOR", tag + " (" + source + "): " + shortErr(e));
     return null;
   }
 }
-function ae(e, t) {
+
+function buildQuality(label, langCode) {
+  var lang = LANG_LABELS[langCode] || ("\uD83C\uDF10 " + langCode);
+  var rank = LANG_ORDER[langCode] != null ? LANG_ORDER[langCode] : 9;
+  return rank + " " + lang + " \u00B7 " + label + "\nHD | WEB-DL";
+}
+function sortStreams(list) {
+  return list.map(function (st, i) { return { st: st, i: i }; })
+    .sort(function (a, b) { return (a.st._rank - b.st._rank) || (a.i - b.i); })
+    .map(function (x) { var s = x.st; delete s._rank; return s; });
+}
+function finish(streams) {
+  if (!streams.length) return DEBUG ? diagnostic(0) : [];
+  if (DEBUG) return streams.concat(diagnostic(streams.length));
+  return streams;
+}
+
+// ---------- principal ----------
+async function getStreamsAsync(tmdbId, type, season, episode) {
+  TRACE = [];
+  FAIL = null;
   try {
-    let r = t.replace(/^\[|\]$/g, "").split("','").map((n) => n.replace(/^'+|'+$/g, "")).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), s = "";
-    for (let n of e) {
-      let u = n.charCodeAt(0);
-      u > 64 && u < 91 ? u = (u - 52) % 26 + 65 : u > 96 && u < 123 && (u = (u - 84) % 26 + 97), s += String.fromCharCode(u);
-    }
-    for (let n of r)
-      s = s.replace(new RegExp(n, "g"), "_");
-    s = s.split("_").join("");
-    let a = M(s);
-    if (!a)
-      return null;
-    let l = "";
-    for (let n = 0; n < a.length; n++)
-      l += String.fromCharCode((a.charCodeAt(n) - 3 + 256) % 256);
-    let c = l.split("").reverse().join(""), i = M(c);
-    return i ? JSON.parse(i) : null;
-  } catch (o) {
-    return console.log("[VOE] voeDecode error:", o.message), null;
-  }
-}
-function T(o) {
-  return d(this, arguments, function* (e, t = {}) {
-    return yield fetch(e, { method: "GET", headers: y({ "User-Agent": ie, Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" }, t), redirect: "follow" });
-  });
-}
-function I(e) {
-  return d(this, null, function* () {
-    try {
-      console.log(`[VOE] Resolviendo: ${e}`);
-      let t = yield T(e, { Referer: e });
-      if (!t.ok)
-        throw new Error(`HTTP ${t.status}`);
-      let o = yield t.text();
-      if (/permanentToken/i.test(o)) {
-        let i = o.match(/window\.location\.href\s*=\s*'([^']+)'/i);
-        if (i) {
-          console.log(`[VOE] Permanent token redirect -> ${i[1]}`);
-          let n = yield T(i[1], { Referer: e });
-          n.ok && (o = yield n.text());
-        }
+    if (type !== "movie" && type !== "tv") { trace("INICIO", "tipo '" + type + "' sin soporte"); return finish([]); }
+    var info = await getTMDBTitles(tmdbId, type);
+    if (!info.titles.length) { fail("TMDB", "sin titulos"); return finish([]); }
+    trace("TMDB", info.titles.join(" | ") + (info.year ? " (" + info.year + ")" : ""));
+
+    var jobs = [];
+
+    if (type === "movie") {
+      var page = await findMoviePage(info);
+      if (!page) { fail("PELICULA", "no se encontro la pagina"); return finish([]); }
+      var fvIdx = page.html.indexOf("window.FV2_PL=");
+      var postId = null, plServers = null;
+      if (fvIdx !== -1) {
+        var mPost = /post\s*:\s*(\d+)/.exec(page.html.slice(fvIdx, fvIdx + 200));
+        if (mPost) postId = mPost[1];
+        plServers = extractBalancedArray(page.html, "servers", fvIdx);
       }
-      let r = o.match(/json">\s*\[\s*['"]([^'"]+)['"]\s*\]\s*<\/script>\s*<script[^>]*src=['"]([^'"]+)['"]/i);
-      if (r) {
-        let i = r[1], n = r[2].startsWith("http") ? r[2] : new URL(r[2], e).href;
-        console.log(`[VOE] Found encoded array + loader: ${n}`);
-        let u = yield T(n, { Referer: e }), m = u.ok ? yield u.text() : "", f = m.match(/(\[(?:'[^']{1,10}'[\s,]*){4,12}\])/i) || m.match(/(\[(?:"[^"]{1,10}"[,\s]*){4,12}\])/i);
-        if (f) {
-          let p = ae(i, f[1]);
-          if (p && (p.source || p.direct_access_url)) {
-            let h = p.source || p.direct_access_url, w = A(h);
-            return console.log(`[VOE] URL encontrada: ${h.substring(0, 80)}...`), { url: h, quality: w, headers: { Referer: e } };
-          }
-        }
-      }
-      let s = /(?:mp4|hls)'\s*:\s*'([^']+)'/gi, a = /(?:mp4|hls)"\s*:\s*"([^"]+)"/gi, l = [], c;
-      for (; (c = s.exec(o)) !== null; )
-        l.push(c);
-      for (; (c = a.exec(o)) !== null; )
-        l.push(c);
-      for (let i of l) {
-        let n = i[1];
-        if (!n)
-          continue;
-        let u = n;
-        if (u.startsWith("aHR0"))
-          try {
-            u = atob(u);
-          } catch (m) {
-          }
-        return console.log(`[VOE] URL encontrada (fallback): ${u.substring(0, 80)}...`), { url: u, quality: A(u), headers: { Referer: e } };
-      }
-      return console.log("[VOE] No se encontr\xF3 URL"), null;
-    } catch (t) {
-      return console.log(`[VOE] Error: ${t.message}`), null;
-    }
-  });
-}
-var B = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
-function W(e) {
-  return d(this, null, function* () {
-    try {
-      console.log(`[OkRu] Resolviendo: ${e}`);
-      let t = yield fetch(e, { headers: { "User-Agent": B, Accept: "text/html", Referer: "https://ok.ru/" }, redirect: "follow" }).then((n) => n.text());
-      if (t.includes("copyrightsRestricted") || t.includes("COPYRIGHTS_RESTRICTED") || t.includes("LIMITED_ACCESS") || t.includes("notFound") || !t.includes("urls"))
-        return console.log("[OkRu] Video no disponible o eliminado"), null;
-      let r = [...t.replace(/\\&quot;/g, '"').replace(/\\u0026/g, "&").replace(/\\/g, "").matchAll(/"name":"([^"]+)","url":"([^"]+)"/g)], s = ["full", "hd", "sd", "low", "lowest"], a = r.map((n) => ({ type: n[1], url: n[2] })).filter((n) => !n.type.toLowerCase().includes("mobile") && n.url.startsWith("http"));
-      if (a.length === 0)
-        return console.log("[OkRu] No se encontraron URLs"), null;
-      let c = a.sort((n, u) => {
-        let m = s.findIndex((p) => n.type.toLowerCase().includes(p)), f = s.findIndex((p) => u.type.toLowerCase().includes(p));
-        return (m === -1 ? 99 : m) - (f === -1 ? 99 : f);
-      })[0];
-      console.log(`[OkRu] URL encontrada (${c.type}): ${c.url.substring(0, 80)}...`);
-      let i = { full: "1080p", hd: "720p", sd: "480p", low: "360p", lowest: "240p" };
-      return { url: c.url, quality: i[c.type] || c.type, headers: { "User-Agent": B, Referer: "https://ok.ru/" } };
-    } catch (t) {
-      return console.log(`[OkRu] Error: ${t.message}`), null;
-    }
-  });
-}
-var g = ee(require("crypto-js"));
-var E = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36", N = g.default.enc.Hex.parse("6b69656d7469656e6d75613931316361"), H = g.default.enc.Hex.parse("313233343536373839306f6975797472");
-function ce(e) {
-  return g.default.AES.encrypt(JSON.stringify(e), N, { iv: H, mode: g.default.mode.CBC, padding: g.default.pad.Pkcs7 }).ciphertext.toString(g.default.enc.Hex);
-}
-function le(e) {
-  let t = g.default.lib.CipherParams.create({ ciphertext: g.default.enc.Hex.parse(e) }), o = g.default.AES.decrypt(t, N, { iv: H, mode: g.default.mode.CBC, padding: g.default.pad.Pkcs7 });
-  return JSON.parse(o.toString(g.default.enc.Utf8));
-}
-function k(e, t) {
-  return d(this, null, function* () {
-    if (typeof XMLHttpRequest != "undefined")
-      return new Promise((o, r) => {
-        let s = new XMLHttpRequest();
-        s.open("GET", e), s.responseType = "text";
-        for (let [a, l] of Object.entries(t))
-          s.setRequestHeader(a, l);
-        s.onload = () => {
-          if (s.status >= 200 && s.status < 300) {
-            let a = s.getResponseHeader("set-cookie") || "";
-            o({ text: s.responseText, cookie: a });
-          } else
-            r(new Error(`HTTP ${s.status}`));
-        }, s.onerror = () => r(new Error("XHR network error")), s.send();
+      if (!postId) { var mPid = /"postID":(\d+)/.exec(page.html); if (mPid) postId = mPid[1]; }
+      if (!postId || !plServers || !plServers.length) { fail("PELICULA", "sin FV2_PL.servers en la pagina"); return finish([]); }
+      trace("PELICULA", postId + ": " + plServers.length + " servidor(es)");
+      plServers.forEach(function (s) {
+        var tag = "S" + s.nume;
+        var lang = normLang(s.lang);
+        jobs.push(
+          fetchEmbed(postId, s.nume, "movie", page.url)
+            .then(function (emb) { return resolveEmbed(emb, tag); })
+            .then(function (list) { return { list: list, lang: lang }; })
+            .catch(function (e) { fail("SERVIDOR", tag + ": " + shortErr(e)); return null; })
+        );
       });
-    {
-      let o = yield fetch(e, { headers: t });
-      if (!o.ok)
-        throw new Error(`HTTP ${o.status}`);
-      let r = o.headers.get("set-cookie") || "";
-      return { text: yield o.text(), cookie: r };
+    } else {
+      var spage = await findSeriesPage(info);
+      if (!spage) { fail("SERIE", "no se encontro la pagina"); return finish([]); }
+      var s0 = parseInt(season, 10) || 1, e0 = parseInt(episode, 10) || 1;
+      var card = findEpisodeCard(spage.html, s0, e0);
+      if (!card) { fail("EPISODIO", "no se encontro la tarjeta T" + s0 + "E" + e0); return finish([]); }
+      var epId = card["data-ep"];
+      var servers = [];
+      try { servers = JSON.parse(card["data-servers"] || "[]"); } catch (e) { /* queda vacio */ }
+      if (!epId || !servers.length) { fail("EPISODIO", "sin data-ep/data-servers en la tarjeta"); return finish([]); }
+      trace("EPISODIO", epId + ": " + servers.length + " servidor(es)");
+      servers.forEach(function (s) {
+        var tag = "S" + s.nume;
+        var lang = normLang(s.lang);
+        jobs.push(
+          fetchEmbed(epId, s.nume, "tv", spage.url)
+            .then(function (emb) { return resolveEmbed(emb, tag); })
+            .then(function (list) { return { list: list, lang: lang }; })
+            .catch(function (e) { fail("SERVIDOR", tag + ": " + shortErr(e)); return null; })
+        );
+      });
     }
-  });
+
+    var done = await Promise.all(jobs);
+    var streams = [];
+    done.forEach(function (r) {
+      if (!r || !r.list) return;
+      r.list.forEach(function (v) {
+        streams.push({
+          name: "DeTodoPeliculas",
+          title: "",
+          url: v.url,
+          quality: buildQuality(v._label || "Servidor", r.lang),
+          headers: v.headers || {},
+          type: v.type,
+          _rank: LANG_ORDER[r.lang] != null ? LANG_ORDER[r.lang] : 9
+        });
+      });
+    });
+    return finish(sortStreams(streams));
+  } catch (err) {
+    fail("GENERAL", shortErr(err));
+    return finish([]);
+  }
 }
-function q(e) {
-  return d(this, null, function* () {
-    try {
-      let t = e.includes("/") ? e.split("/").pop().replace("#", "") : e, o = "https://gdtvid.p2pplay.pro";
-      console.log(`[Gdtvid] Resolviendo: ${t}`);
-      let s = (yield k(`${o}/api/v1/info?id=${t}`, { "User-Agent": E, Referer: "https://gdtvid.p2pplay.pro/" })).cookie, a = { sessionId: "p2pplay_test_session", userId: "null", playerId: "jw8", videoId: t, country: "US", platform: "web", browser: "chrome", os: "windows", timestamp: Date.now() }, l = ce(a), [, c] = yield Promise.all([k(`${o}/api/v1/player?t=${l}`, { "User-Agent": E, Referer: "https://gdtvid.p2pplay.pro/", Cookie: s || "" }), k(`${o}/api/v1/video?id=${t}&w=1536&h=864&r=null`, { "User-Agent": E, Referer: "https://gdtvid.p2pplay.pro/", Cookie: s || "" })]), i = le(c.text.trim());
-      if (!i.source)
-        throw new Error("No se encontr\xF3 ning\xFAn enlace de video v\xE1lido en la respuesta");
-      console.log(`[Gdtvid] URL final generada: ${i.source.substring(0, 80)}...`);
-      let n = yield D(i.source, { Referer: "https://gdtvid.p2pplay.pro/", Origin: "https://gdtvid.p2pplay.pro" });
-      return { url: i.source, quality: n, headers: { "User-Agent": E, Referer: "https://gdtvid.p2pplay.pro/", Origin: "https://gdtvid.p2pplay.pro" } };
-    } catch (t) {
-      return console.log(`[Gdtvid] Error: ${t.message}`), null;
-    }
-  });
-}
-var ue = "439c478a771f35c05022f9feabcca01c", j = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", L = { "User-Agent": j, Accept: "text/html,application/json" }, G = "https://detodopeliculas.nu", de = { "voe.sx": I, "ok.ru": W, gdtvid: q }, pe = { "voe.sx": "VOE", "ok.ru": "OkRu", gdtvid: "GDTvid" }, fe = ["LAT", "ESP", "SUB"], S = { LAT: "Latino", ESP: "Castellano", SUB: "Subtitulado" };
-function U(o) {
-  return d(this, arguments, function* (e, t = {}) {
-    let r = yield fetch(e, { headers: y(y({}, L), t.headers), method: t.method || "GET", redirect: "follow" });
-    if (!r.ok)
-      throw new Error(`HTTP ${r.status}`);
-    return (r.headers.get("content-type") || "").includes("json") ? r.json() : r.text();
-  });
-}
-function V(e, t = null) {
-  let o = e.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9\s-]/g, " ").replace(/\s+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
-  return t ? `${o}-${t}` : o;
-}
-function he(e) {
-  for (let [t, o] of Object.entries(de))
-    if (e.includes(t))
-      return { resolver: o, serverName: pe[t] || "Online" };
-  return { resolver: null, serverName: "Desconocido" };
-}
-function ge(e) {
-  if (!e)
-    return null;
-  let t = e.match(/src=["']([^"']+)["']/i);
-  return t ? t[1] : e;
-}
-function me(e, t) {
-  return d(this, null, function* () {
-    let o = ["es-MX", "en-US", "es-ES"], r = yield Promise.all(o.map((l) => U(`https://api.themoviedb.org/3/${t}/${e}?api_key=${ue}&language=${l}`).catch(() => null))), s = /* @__PURE__ */ new Set(), a = "";
-    for (let l of r) {
-      if (!l)
-        continue;
-      let c = t === "movie" ? l.title : l.name, i = t === "movie" ? l.original_title : l.original_name;
-      a || (a = (l.release_date || l.first_air_date || "").substring(0, 4)), c && !/[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/.test(c) && s.add(c), i && s.add(i);
-    }
-    return s.size > 0 ? { titles: Array.from(s), year: a } : null;
-  });
-}
-function we(e, t) {
-  return d(this, null, function* () {
-    let o = t === "movie" ? "pelicula" : "serie", r = /* @__PURE__ */ new Set();
-    for (let s of e.titles)
-      r.add(V(s, e.year)), r.add(V(s));
-    try {
-      return yield Promise.any([...r].map((s) => d(this, null, function* () {
-        let a = `${G}/${o}/${s}/`;
-        if (!(yield fetch(a, { headers: L, redirect: "follow" })).ok)
-          throw new Error();
-        return console.log(`[DeTodoPeliculas] \u2713 P\xE1gina encontrada: ${a}`), a;
-      })));
-    } catch (s) {
-      return null;
-    }
-  });
-}
-function ye(e, t, o) {
-  return d(this, null, function* () {
-    try {
-      let s = (yield U(`${e}?ep_season=${t}`)).split(/<article|<li|<div class=["']episodios/i);
-      for (let a of s)
-        if (a.includes(`>${t} - ${o}<`) || a.includes(`>${t}x${o}<`)) {
-          let l = a.match(/href=["'](https:\/\/detodopeliculas\.nu\/episodio\/[^"']+)["']/i);
-          if (l)
-            return l[1];
-        }
-    } catch (r) {
-      return null;
-    }
-    return null;
-  });
-}
-function ve(e) {
-  return d(this, null, function* () {
-    let t = yield U(e), o = { LAT: [], ESP: [], SUB: [] }, r = /* @__PURE__ */ new Set(), s = [...t.matchAll(/<li[^>]*class=["'][^"']*dooplay_player_option[^"']*["'][^>]*>([\s\S]*?)<\/li>/gi)];
-    console.log(`[AJAX] opciones encontradas: ${s.length}`);
-    let a = [];
-    for (let c of s) {
-      let i = c[0], n = c[1].toLowerCase(), u = i.match(/data-post=["']([^"']+)["']/i), m = i.match(/data-nume=["']([^"']+)["']/i), f = i.match(/data-type=["']([^"']+)["']/i);
-      if (!u || !m || !f)
-        continue;
-      let p = "SUB";
-      n.includes("lat") || n.includes("latino") || n.includes("mx") ? p = "LAT" : (n.includes("cast") || n.includes("espa\xF1ol") || n.includes("es ")) && (p = "ESP"), a.push({ post: u[1], nume: m[1], playerType: f[1], lang: p });
-    }
-    let l = yield Promise.allSettled(a.map((m) => d(this, [m], function* ({ post: c, nume: i, playerType: n, lang: u }) {
-      let f = new URLSearchParams();
-      f.append("action", "doo_player_ajax"), f.append("post", c), f.append("nume", i), f.append("type", n);
-      let h = yield (yield fetch(`${G}/wp-admin/admin-ajax.php`, { method: "POST", headers: O(y({}, L), { "Content-Type": "application/x-www-form-urlencoded", "X-Requested-With": "XMLHttpRequest", Referer: e }), body: f.toString() })).text(), w = JSON.parse(h), v = ge(w == null ? void 0 : w.embed_url);
-      return !v || (w == null ? void 0 : w.type) === "trailer" || !v.startsWith("http") || v.includes("youtube.com") || v.includes("googletagmanager") ? null : { embedUrl: v, lang: u };
-    })));
-    for (let c of l) {
-      if (c.status !== "fulfilled" || !c.value)
-        continue;
-      let { embedUrl: i, lang: n } = c.value;
-      r.has(i) || (r.add(i), o[n].push(i));
-    }
-    if (o.LAT.length === 0 && o.ESP.length === 0 && o.SUB.length === 0) {
-      let c = [...t.matchAll(/<iframe[^>]+src=["']([^"']+)["']/gi)];
-      for (let i of c) {
-        let n = i[1];
-        n.startsWith("http") && (n.includes("youtube.com") || n.includes("googletagmanager") || r.has(n) || (r.add(n), o.LAT.push(n)));
-      }
-    }
-    return o;
-  });
-}
-function Re(e, t, o, r) {
-  return d(this, null, function* () {
-    if (!e || !t)
-      return [];
-    let s = Date.now();
-    console.log(`[DeTodoPeliculas] Buscando: TMDB ${e} (${t})${o ? ` S${o}E${r}` : ""}`);
-    try {
-      let a = yield me(e, t);
-      if (!a)
-        return [];
-      let l = yield we(a, t);
-      if (!l)
-        return [];
-      let c = l;
-      if (t === "tv" && o && r && (c = yield ye(l, o, r), !c))
-        return [];
-      let i = yield ve(c);
-      console.log("[DeTodoPeliculas] Embeds encontrados:", JSON.stringify({ LAT: i.LAT.length, ESP: i.ESP.length, SUB: i.SUB.length }));
-      for (let n of fe) {
-        let u = i[n];
-        if (!u || u.length === 0)
-          continue;
-        console.log(`[DeTodoPeliculas] Resolviendo ${u.length} embeds en ${S[n]}...`);
-        let m = u.map((h) => d(this, null, function* () {
-          let { resolver: w, serverName: v } = he(h);
-          if (!w)
-            return null;
-          try {
-            let R = yield w(h);
-            return R ? { name: "DeTodoPeliculas", title: `${R.quality || "Unknown"} \xB7 ${S[n]} \xB7 ${v}`, url: R.url, quality: R.quality || "Unknown", headers: R.headers || { "User-Agent": j, Referer: c } } : null;
-          } catch (R) {
-            return null;
-          }
-        })), p = (yield Promise.allSettled(m)).filter((h) => h.status === "fulfilled" && h.value !== null).map((h) => h.value);
-        if (p.length > 0) {
-          let h = ((Date.now() - s) / 1e3).toFixed(2);
-          return console.log(`[DeTodoPeliculas] \u2713 ${p.length} streams encontrados en ${S[n]} (${h}s), omitiendo otros idiomas.`), p;
-        } else
-          console.log(`[DeTodoPeliculas] Sin streams exitosos en ${S[n]}, intentando siguiente idioma...`);
-      }
-      return console.log("[DeTodoPeliculas] Agotada la b\xFAsqueda en todos los idiomas sin \xE9xito."), [];
-    } catch (a) {
-      return console.log(`[DeTodoPeliculas] Error Cr\xEDtico: ${a.message}`), [];
-    }
-  });
-}
+
+exports.getStreams = function (tmdbId, type, season, episode) {
+  return getStreamsAsync(tmdbId, type, season, episode).catch(function () { return []; });
+};
+if (typeof globalThis !== "undefined") globalThis.getStreams = exports.getStreams;
+
+exports._test = {
+  slugify: slugify,
+  extractBalancedJSON: extractBalancedJSON,
+  extractBalancedArray: extractBalancedArray,
+  extractSearchLinks: extractSearchLinks,
+  parseAttrs: parseAttrs,
+  findEpisodeCard: findEpisodeCard,
+  extractPropio: extractPropio,
+  detectSource: detectSource,
+  buildQuality: buildQuality
+};
