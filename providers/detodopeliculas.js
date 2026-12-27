@@ -164,17 +164,86 @@ function extractBalancedArray(text, fieldName, fromIndex) {
   return null;
 }
 
-// ---------- red ----------
+// ---------- red (con cookies de sesion, para el 403 tipo Cloudflare) ----------
+var SESSION_COOKIES = "";
+
+function withCookies(headers) {
+  var h = {};
+  for (var k in headers) if (headers.hasOwnProperty(k)) h[k] = headers[k];
+  if (SESSION_COOKIES) h["Cookie"] = SESSION_COOKIES;
+  return h;
+}
+// Junta cualquier Set-Cookie de la respuesta con lo que ya se tenia (no lo reemplaza entero).
+function mergeSetCookie(resp) {
+  var lines = null;
+  try {
+    if (resp.headers && typeof resp.headers.getSetCookie === "function") {
+      var arr = resp.headers.getSetCookie();
+      if (arr && arr.length) lines = arr;
+    }
+  } catch (e) { /* runtime sin getSetCookie */ }
+  if (!lines) {
+    var single = resp.headers && resp.headers.get ? resp.headers.get("set-cookie") : null;
+    if (single) lines = [single];
+  }
+  if (!lines || !lines.length) return;
+  var jar = {};
+  if (SESSION_COOKIES) {
+    SESSION_COOKIES.split(";").forEach(function (p) {
+      p = p.trim(); if (!p) return;
+      var i = p.indexOf("=");
+      if (i > 0) jar[p.slice(0, i)] = p.slice(i + 1);
+    });
+  }
+  lines.forEach(function (line) {
+    var first = String(line).split(";")[0];
+    var i = first.indexOf("=");
+    if (i > 0) jar[first.slice(0, i).trim()] = first.slice(i + 1).trim();
+  });
+  var parts = [];
+  for (var k2 in jar) parts.push(k2 + "=" + jar[k2]);
+  SESSION_COOKIES = parts.join("; ");
+}
+async function doFetch(url, opts) {
+  opts = opts || {};
+  var isSite = String(url).indexOf(SITE_BASE) === 0;
+  var resp = await fetch(url, {
+    method: opts.method || "GET",
+    headers: isSite ? withCookies(opts.headers || {}) : (opts.headers || {}),
+    body: opts.body,
+    redirect: "follow"
+  });
+  if (isSite) mergeSetCookie(resp);
+  return resp;
+}
 async function fetchRaw(url, headers) {
-  var response = await fetch(url, { headers: headers || {}, redirect: "follow" });
+  var response = await doFetch(url, { headers: headers });
   if (!response.ok) throw new Error("HTTP " + response.status + " en " + url);
   return await response.text();
 }
-var PAGE_HEADERS = {
-  "User-Agent": MOBILE_UA,
-  "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-  "Accept-Language": "es-MX,es;q=0.9,en;q=0.8"
-};
+function buildPageHeaders(referer) {
+  return {
+    "User-Agent": MOBILE_UA,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "es-MX,es;q=0.9,en;q=0.8",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": referer ? "same-origin" : "none",
+    "Sec-Fetch-User": "?1",
+    "Upgrade-Insecure-Requests": "1",
+    "Referer": referer || (SITE_BASE + "/")
+  };
+}
+// Primero se visita la portada para conseguir las cookies de sesion (tipo Cloudflare)
+// antes de pedir nada mas; si el sitio no pone cookies no pasa nada, sigue igual.
+async function primeSession() {
+  try {
+    await fetchRaw(SITE_BASE + "/", buildPageHeaders(null));
+    ok("SESION", SESSION_COOKIES ? "cookies obtenidas" : "sin cookies (el sitio no mando ninguna)");
+  } catch (e) {
+    trace("SESION", "portada: " + shortErr(e));
+  }
+}
 
 // ---------- TMDB ----------
 async function getTMDBTitles(tmdbId, type) {
@@ -207,7 +276,7 @@ function extractSearchLinks(html, kind) {
   return out;
 }
 async function searchSite(title, kind) {
-  var html = await fetchRaw(SITE_BASE + "/?s=" + encodeURIComponent(title), PAGE_HEADERS);
+  var html = await fetchRaw(SITE_BASE + "/?s=" + encodeURIComponent(title), buildPageHeaders(SITE_BASE + "/"));
   return extractSearchLinks(html, kind);
 }
 
@@ -222,7 +291,7 @@ async function findMoviePage(info) {
   });
   for (var i = 0; i < slugs.length && i < 6; i++) {
     try {
-      var html = await fetchRaw(SITE_BASE + "/pelicula/" + slugs[i] + "/", PAGE_HEADERS);
+      var html = await fetchRaw(SITE_BASE + "/pelicula/" + slugs[i] + "/", buildPageHeaders(null));
       if (/pvcArgsFrontend|FV2_PL/.test(html)) { ok("PELICULA", "slug directo " + slugs[i]); return { html: html, url: SITE_BASE + "/pelicula/" + slugs[i] + "/" }; }
       trace("PELICULA", "slug " + slugs[i] + ": pagina sin FV2_PL");
     } catch (e) { trace("PELICULA", "slug " + slugs[i] + ": " + shortErr(e)); }
@@ -236,7 +305,7 @@ async function findMoviePage(info) {
       trace("PELICULA", "buscador '" + info.titles[k] + "': " + (order.join(", ") || "sin enlaces /pelicula/"));
       for (var j = 0; j < order.length; j++) {
         try {
-          var html2 = await fetchRaw(SITE_BASE + "/pelicula/" + order[j] + "/", PAGE_HEADERS);
+          var html2 = await fetchRaw(SITE_BASE + "/pelicula/" + order[j] + "/", buildPageHeaders(SITE_BASE + "/?s=" + encodeURIComponent(info.titles[k])));
           if (/pvcArgsFrontend|FV2_PL/.test(html2)) { ok("PELICULA", "slug " + order[j] + " (buscador)"); return { html: html2, url: SITE_BASE + "/pelicula/" + order[j] + "/" }; }
         } catch (e2) { /* probar el siguiente */ }
       }
@@ -250,7 +319,7 @@ async function findSeriesPage(info) {
   var slugs = info.titles.map(slugify).filter(Boolean);
   for (var i = 0; i < slugs.length && i < 6; i++) {
     try {
-      var html = await fetchRaw(SITE_BASE + "/serie/" + slugs[i] + "/", PAGE_HEADERS);
+      var html = await fetchRaw(SITE_BASE + "/serie/" + slugs[i] + "/", buildPageHeaders(null));
       if (/fv2-epcard|pvcArgsFrontend/.test(html)) { ok("SERIE", "slug directo " + slugs[i]); return { html: html, url: SITE_BASE + "/serie/" + slugs[i] + "/" }; }
       trace("SERIE", "slug " + slugs[i] + ": pagina sin fv2-epcard");
     } catch (e) { trace("SERIE", "slug " + slugs[i] + ": " + shortErr(e)); }
@@ -262,7 +331,7 @@ async function findSeriesPage(info) {
       trace("SERIE", "buscador '" + info.titles[k] + "': " + (found.join(", ") || "sin enlaces /serie/"));
       for (var j = 0; j < Math.min(found.length, 4); j++) {
         try {
-          var html2 = await fetchRaw(SITE_BASE + "/serie/" + found[j] + "/", PAGE_HEADERS);
+          var html2 = await fetchRaw(SITE_BASE + "/serie/" + found[j] + "/", buildPageHeaders(SITE_BASE + "/?s=" + encodeURIComponent(info.titles[k])));
           if (/fv2-epcard|pvcArgsFrontend/.test(html2)) { ok("SERIE", "slug " + found[j] + " (buscador)"); return { html: html2, url: SITE_BASE + "/serie/" + found[j] + "/" }; }
         } catch (e2) { /* probar el siguiente */ }
       }
@@ -298,12 +367,13 @@ function findEpisodeCard(html, season, episode) {
 // ---------- doo_player_ajax ----------
 async function fetchEmbed(postId, nume, type, pageUrl) {
   var body = "action=doo_player_ajax&post=" + encodeURIComponent(postId) + "&nume=" + encodeURIComponent(nume) + "&type=" + type;
-  var resp = await fetch(SITE_BASE + "/wp-admin/admin-ajax.php", {
+  var resp = await doFetch(SITE_BASE + "/wp-admin/admin-ajax.php", {
     method: "POST",
     headers: {
-      "User-Agent": UA,
+      "User-Agent": MOBILE_UA,
       "Content-Type": "application/x-www-form-urlencoded",
       "X-Requested-With": "XMLHttpRequest",
+      "Accept": "application/json, text/javascript, */*; q=0.01",
       "Referer": pageUrl,
       "Origin": SITE_BASE
     },
@@ -501,8 +571,10 @@ function finish(streams) {
 async function getStreamsAsync(tmdbId, type, season, episode) {
   TRACE = [];
   FAIL = null;
+  SESSION_COOKIES = "";
   try {
     if (type !== "movie" && type !== "tv") { trace("INICIO", "tipo '" + type + "' sin soporte"); return finish([]); }
+    await primeSession();
     var info = await getTMDBTitles(tmdbId, type);
     if (!info.titles.length) { fail("TMDB", "sin titulos"); return finish([]); }
     trace("TMDB", info.titles.join(" | ") + (info.year ? " (" + info.year + ")" : ""));
@@ -587,6 +659,8 @@ exports._test = {
   slugify: slugify,
   extractBalancedJSON: extractBalancedJSON,
   extractBalancedArray: extractBalancedArray,
+  mergeSetCookie: mergeSetCookie,
+  buildPageHeaders: buildPageHeaders,
   extractSearchLinks: extractSearchLinks,
   parseAttrs: parseAttrs,
   findEpisodeCard: findEpisodeCard,
