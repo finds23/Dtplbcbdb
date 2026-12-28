@@ -1,12 +1,12 @@
 {
   "name": "detodopeliculas",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "scrapers": [
     {
       "id": "DeTodoPeliculas",
       "name": "DeTodoPeliculas",
       "description": "detodopeliculas.net (peliculas y series)",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "author": "-",
       "supportedTypes": ["movie", "tv"],
       "filename": "providers/detodopeliculas.js",
