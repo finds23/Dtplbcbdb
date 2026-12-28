@@ -526,25 +526,48 @@ function extractStreamtape(embedUrl) {
 var EXTRACTORS = { Vidara: extractVidara, Voe: extractVoe, Streamwish: extractWish, Streamtape: extractStreamtape };
 
 // ---------- resolver un servidor ya con embed_url ----------
-async function resolveEmbed(embedResult, tag) {
+// refererUrl: la pagina de la pelicula/episodio, para pedir el embed "propio" con el Referer correcto.
+async function resolveEmbed(embedResult, tag, refererUrl) {
   if (embedResult.type === "dtshcode") {
     var list = extractPropio(embedResult.embed_url);
-    if (!list.length) { fail("SERVIDOR", tag + " (propio): sin m3u8 en el html"); return null; }
+    if (!list.length) { fail("SERVIDOR", tag + " (propio, dtshcode): sin m3u8 en el html"); return null; }
     ok("SERVIDOR", tag + " (propio): " + list.length + " enlace(s)");
     list.forEach(function (v) { v._label = "Servidor propio"; });
     return list;
   }
+
+  var host = getHost(embedResult.embed_url);
+  var siteHost = getHost(SITE_BASE);
+
+  // El reproductor "propio": el embed_url es una pagina DEL MISMO SITIO (no un host externo).
+  // Esa pagina trae adentro el <video>/hls.js con el .m3u8 real (con su token). Hay que entrar
+  // a buscarlo, no alcanza con mirar el host del iframe.
+  if (!host || host === siteHost) {
+    try {
+      var embedPageUrl = absUrl(embedResult.embed_url, SITE_BASE);
+      var html = await fetchRaw(embedPageUrl, buildPageHeaders(refererUrl));
+      var list2 = extractPropio(html);
+      if (!list2.length) { fail("SERVIDOR", tag + " (propio): sin m3u8 en " + embedPageUrl); return null; }
+      ok("SERVIDOR", tag + " (propio): " + list2.length + " enlace(s)");
+      list2.forEach(function (v) { v._label = "Servidor propio"; });
+      return list2;
+    } catch (e) {
+      fail("SERVIDOR", tag + " (propio): " + shortErr(e));
+      return null;
+    }
+  }
+
   var source = detectSource(embedResult.embed_url);
   if (!source || !ENABLED_SOURCES[source]) {
-    trace("SERVIDOR", tag + ": host " + getHost(embedResult.embed_url) + (source ? " (" + source + " deshabilitado)" : " (desconocido)"));
+    trace("SERVIDOR", tag + ": host " + host + (source ? " (" + source + " deshabilitado)" : " (desconocido)"));
     return null;
   }
   try {
     var res = await EXTRACTORS[source](embedResult.embed_url);
-    var list2 = Array.isArray(res) ? res : [res];
-    ok("SERVIDOR", tag + " (" + source + "): " + list2.length + " enlace(s)");
-    list2.forEach(function (v) { v._label = source; });
-    return list2;
+    var list3 = Array.isArray(res) ? res : [res];
+    ok("SERVIDOR", tag + " (" + source + "): " + list3.length + " enlace(s)");
+    list3.forEach(function (v) { v._label = source; });
+    return list3;
   } catch (e) {
     fail("SERVIDOR", tag + " (" + source + "): " + shortErr(e));
     return null;
@@ -599,7 +622,7 @@ async function getStreamsAsync(tmdbId, type, season, episode) {
         var lang = normLang(s.lang);
         jobs.push(
           fetchEmbed(postId, s.nume, "movie", page.url)
-            .then(function (emb) { return resolveEmbed(emb, tag); })
+            .then(function (emb) { return resolveEmbed(emb, tag, page.url); })
             .then(function (list) { return { list: list, lang: lang }; })
             .catch(function (e) { fail("SERVIDOR", tag + ": " + shortErr(e)); return null; })
         );
@@ -620,7 +643,7 @@ async function getStreamsAsync(tmdbId, type, season, episode) {
         var lang = normLang(s.lang);
         jobs.push(
           fetchEmbed(epId, s.nume, "tv", spage.url)
-            .then(function (emb) { return resolveEmbed(emb, tag); })
+            .then(function (emb) { return resolveEmbed(emb, tag, spage.url); })
             .then(function (list) { return { list: list, lang: lang }; })
             .catch(function (e) { fail("SERVIDOR", tag + ": " + shortErr(e)); return null; })
         );
