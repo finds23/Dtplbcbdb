@@ -24,7 +24,7 @@
  * Poner DEBUG = false cuando ya este confirmado que funciona.
  */
 
-var VERSION = "1.0.0";
+var VERSION = "1.0.1";
 var DEBUG = true;
 
 var SITE_BASE = "https://detodopeliculas.net";
@@ -78,6 +78,16 @@ function diagnostic(count) {
     quality: "\uD83D\uDEE0 DIAGNOSTICO (no reproducir)\n" + lines.join("\n"),
     headers: {}
   }];
+}
+
+// Muestra lo que devolvio doo_player_ajax. trace() corta a 170 letras, por eso va en trozos.
+// S1 y S2 salen completos (hasta 3 trozos); los demas solo el principio, para no llenar la pantalla.
+function traceEmbed(tag, emb) {
+  var full = String((emb && emb.embed_url) || "").replace(/\s+/g, " ");
+  var head = tag + " type=" + (emb && emb.type) + " largo=" + full.length;
+  trace("EMBED", head);
+  var parts = (tag === "S1" || tag === "S2") ? 3 : 1;
+  for (var i = 0; i < parts && i * 140 < full.length; i++) trace("URL", tag + " " + full.slice(i * 140, (i + 1) * 140));
 }
 
 // ---------- utilidades ----------
@@ -528,6 +538,7 @@ var EXTRACTORS = { Vidara: extractVidara, Voe: extractVoe, Streamwish: extractWi
 // ---------- resolver un servidor ya con embed_url ----------
 // refererUrl: la pagina de la pelicula/episodio, para pedir el embed "propio" con el Referer correcto.
 async function resolveEmbed(embedResult, tag, refererUrl) {
+  traceEmbed(tag, embedResult);
   if (embedResult.type === "dtshcode") {
     var list = extractPropio(embedResult.embed_url);
     if (!list.length) { fail("SERVIDOR", tag + " (propio, dtshcode): sin m3u8 en el html"); return null; }
@@ -688,6 +699,8 @@ exports._test = {
   parseAttrs: parseAttrs,
   findEpisodeCard: findEpisodeCard,
   extractPropio: extractPropio,
+  traceEmbed: traceEmbed,
+  getTrace: function () { return TRACE; },
   detectSource: detectSource,
   buildQuality: buildQuality
 };
